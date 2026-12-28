@@ -1,64 +1,69 @@
-"""Sandbox entrypoint for Meridian Options Alpha (predicted-options-all-week-01).
+"""Sandbox entrypoint for predicted-options-all-week-01.
 
-Copies ``PREDICTED.json`` sitting next to this script (falling back to the
-current working directory) byte-for-byte to ``/output/PREDICTED.json`` with
-mode 0644, which the make.fun scorer requires. The live trading bot in
-``bot.py`` runs outside the scoring sandbox; nothing else here is scored.
+Locates PREDICTED.json next to this script (falling back to the current working
+directory) and copies it byte-for-byte to /output/PREDICTED.json atomically
+with file mode 0644. Exits non-zero if PREDICTED.json cannot be found.
 """
 
 from __future__ import annotations
 
 import os
-import sys
-import tempfile
 from pathlib import Path
+import sys
+import uuid
 
-SOURCE_NAME = "PREDICTED.json"
-DEFAULT_OUTPUT = Path("/output/PREDICTED.json")
+DEFAULT_OUTPUT_PATH: Path = Path("/output/PREDICTED.json")
 
 
-def find_source() -> Path | None:
-    """Locate PREDICTED.json beside main.py first, then in the CWD."""
-    for candidate in (Path(__file__).resolve().parent / SOURCE_NAME,
-                      Path.cwd() / SOURCE_NAME):
+def find_predicted_json() -> Path | None:
+    """Return PREDICTED.json adjacent to this file, or in the current working directory."""
+    candidates = (
+        Path(__file__).resolve().parent / "PREDICTED.json",
+        Path.cwd() / "PREDICTED.json",
+    )
+    for candidate in candidates:
         if candidate.is_file():
             return candidate
     return None
 
 
-def main(output_path: Path = DEFAULT_OUTPUT) -> None:
-    """Copy PREDICTED.json to the sandbox output location, mode 0644."""
-    src = find_source()
-    if src is None:
-        print(f"Error: {SOURCE_NAME} not found beside main.py or in {Path.cwd()}",
-              file=sys.stderr)
-        sys.exit(1)
-    payload = src.read_bytes()
-    tmp_path: str | None = None
+def atomic_copy_bytes(src: Path, dst: Path, mode: int = 0o644) -> int:
+    """Copy src to dst byte-for-byte via an atomic temp file swap with mode 0644."""
+    raw_bytes = src.read_bytes()
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = dst.parent / f".{dst.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
     try:
-        output_path.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.NamedTemporaryFile(mode="wb", dir=str(output_path.parent),
-                                         prefix=f".{output_path.name}.",
-                                         suffix=".tmp", delete=False) as tmp:
-            tmp_path = tmp.name
-            tmp.write(payload)
-            tmp.flush()
-            os.fsync(tmp.fileno())
-        os.chmod(tmp_path, 0o644)
-        os.replace(tmp_path, output_path)
-        os.chmod(output_path, 0o644)
-        tmp_path = None
-    except OSError as exc:
-        print(f"Error copying {src} to {output_path}: {exc}", file=sys.stderr)
-        sys.exit(1)
-    finally:
-        if tmp_path is not None and os.path.exists(tmp_path):
-            try:
-                os.remove(tmp_path)
-            except OSError:
-                pass
-    print(f"Wrote {len(payload)} bytes from {src} to {output_path}", flush=True)
+        with open(tmp_path, "wb") as handle:
+            handle.write(raw_bytes)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(tmp_path, mode)
+        os.replace(tmp_path, dst)
+        os.chmod(dst, mode)
+    except Exception:
+        try:
+            if tmp_path.exists():
+                tmp_path.unlink()
+        except OSError:
+            pass
+        raise
+    return len(raw_bytes)
+
+
+def main(output_path: Path = DEFAULT_OUTPUT_PATH) -> int:
+    """Copy PREDICTED.json atomically to output_path or exit non-zero if missing."""
+    src = find_predicted_json()
+    if src is None:
+        print(
+            "Error: PREDICTED.json not found next to main.py or in current working directory.",
+            file=sys.stderr,
+        )
+        return 1
+
+    byte_count = atomic_copy_bytes(src, output_path, mode=0o644)
+    print(f"Copied {src} -> {output_path} ({byte_count} bytes, mode 0644)", flush=True)
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

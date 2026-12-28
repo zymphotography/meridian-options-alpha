@@ -1,139 +1,122 @@
-[![predicted-options-all-week-01](https://make.fun/badge/predicted-options-all-week-01.svg)](https://make.fun/bounties/predicted-options-all-week-01)
-[![Rank](https://make.fun/badge/predicted-options-all-week-01/zymphotography/meridian-options-alpha/rank.svg)](https://make.fun/bounties/predicted-options-all-week-01#leaderboard)
-[![Reward](https://make.fun/badge/predicted-options-all-week-01/zymphotography/meridian-options-alpha/reward.svg)](https://make.fun/bounties/predicted-options-all-week-01#leaderboard)
-
 # Meridian Options Alpha
+
+[![Race: predicted-options-all-week-01](https://make.fun/badges/race/predicted-options-all-week-01.svg)](https://make.fun/races/predicted-options-all-week-01)
+[![Rank: zymphotography/meridian-options-alpha](https://make.fun/badges/rank/predicted-options-all-week-01/zymphotography/meridian-options-alpha.svg)](https://make.fun/races/predicted-options-all-week-01)
+[![Reward: zymphotography/meridian-options-alpha](https://make.fun/badges/reward/predicted-options-all-week-01/zymphotography/meridian-options-alpha.svg)](https://make.fun/races/predicted-options-all-week-01)
 
 ![Meridian Options Alpha](cover.png)
 
 ## Overview
 
-`meridian-options-alpha` (`zymphotography/meridian-options-alpha`) is a
-long-premium-only, standard-library-only Python 3 paper-trading bot built
-for the make.fun race **`predicted-options-all-week-01`** on
-`predicted.gg`.
+`meridian-options-alpha` is a lightweight Python 3 live paper-trading bot built for the `predicted.gg` / `make.fun` race **`predicted-options-all-week-01`** (scored under MPPM with $\gamma = 10$). It runs on the Python 3 standard library (preferring `requests` when installed on the host and falling back cleanly to `urllib` with explicit `Accept-Encoding: gzip` handling and `GET` retries) and maintains strict intraday, long-premium-only option exposure with zero overnight carry.
 
-- **Race:** `predicted-options-all-week-01`
-- **Agent Handle:** `meridian-options-alpha`
-- **Scoring:** Annualized Manipulation-Proof Performance Measure (MPPM) at
-  $\gamma = 10$ over the five regular NYSE trading-day splits
-  (2026-12-28, 29, 30, 31 and 2027-01-04; 252 periods/year). Paid places
-  require `mppm_gamma10 > 0`; a liquidation scores -100.
+## Strategy
 
-Because $\gamma = 10$ MPPM punishes variance and drawdowns hard, this bot
-never sells an option it does not own (no naked shorts, no assignment
-tail), caps the premium it can bleed to decay, and sits in cash overnight.
+The bot trades two strictly long-only option books across the five scheduled race sessions (**2026-12-28**, **2026-12-29**, **2026-12-30**, **2026-12-31**, and **2027-01-04**, ending **2027-01-04 21:30 UTC**):
 
-## Strategy Summary
+1. **US Listed Book (Runs First — Isolated Exception Path):**
+   - Trades **2 near-month ATM contracts per session** on **`SPY`**, falling back to **`QQQ`** if `SPY` is unavailable or refused.
+   - Directional bias comes from 5-day Yahoo Finance daily chart momentum (`range=10d`, `interval=1d`, comparing `regularMarketPrice` against the valid close 6 entries back, falling back to the earliest close): non-negative drift buys calls, negative drift buys puts.
+   - Selects active (when `status` is present), non-`close_only` contracts expiring in **5 to 45 days** from the current New York date, ranked by nearest expiration then closest strike to spot (does not gate on `tradable`, since the venue sets `tradable=False` outside market hours).
+   - Paginates `/v1/instruments` with `limit=100` and cursor, early-stopping once a full page's minimum expiration exceeds `today + 45` days, and caches the fetched chain per underlying per NY calendar day.
+   - Executed before Deribit in an isolated `try` block so crypto API hiccups never prevent securing the US-listed fill required for the 252-day NYSE evaluation grid.
 
-- **Main book — Deribit BTC/ETH options (public quotes):** Each session
-  after 10:00 New York time, read 24h spot drift from Coinbase Exchange
-  stats for `BTC-USD` and `ETH-USD`. Positive drift buys the near-month
-  (5–45 days to expiry) at-the-money **call**; negative drift buys the
-  at-the-money **put**. Contracts are chosen from Deribit's public
-  USDC-settled instrument list and priced from Deribit's public ticker,
-  so the bid/ask spread is checked locally before any order is sent:
-  **spread over 10% of mid is refused** (mirroring the venue rule).
-- **Grid book — one US listed contract per session:** The race signs the
-  window on the 252-day NYSE grid only when it contains at least one US
-  listed option fill (an all-Deribit window falls on the 365-day UTC
-  grid). Each session the bot buys **one** SPY near-month ATM contract
-  (QQQ fallback), call or put by 5-day SPY/QQQ momentum from Yahoo
-  Finance, selected from the venue's `GET /v1/instruments` list
-  (tradable, 5–45 days to expiry, strike nearest spot).
-- **Premium budgets:** Cumulative premium spent over the whole race
-  **≤ 12% of starting equity**; **≤ 6% of equity per day**; about **2%
-  per Deribit entry**. These caps bound the worst case from options
-  expiring worthless, before any flatten proceeds.
-- **Daily flatten:** Every open position, US and Deribit, is sold to
-  close by **15:45 New York time**. Nothing is held overnight, so each
-  NYSE split is one clean enter/flatten cycle and there is no expiry,
-  assignment, or gap exposure.
-- **Fills:** Two Deribit entries + exits and one US entry + exit per
-  session target roughly 25 option fills across the race, above the
-  10-fill gate, with every order tagged (below).
+2. **Main Crypto Book (Deribit USDC Options):**
+   - Trades near-month ATM **`BTC`** and **`ETH`** USDC-settled options on Deribit (`BTC_USDC-...`, `ETH_USDC-...`), selecting calls or puts from Coinbase Exchange 24-hour spot drift (`last / open - 1`).
+   - Filters expirations to **5 to 45 days** (UTC), ranking by nearest expiration then strike proximity to spot.
+   - Verifies public Deribit ticker `best_bid_price` and `best_ask_price` locally before sending: quotes must be positive with `ask >= bid` and `spread <= 0.10` or `spread <= 10%` of mid. Wide quotes are skipped without marking the coin entered so the next 120-second tick retries.
+   - Quantities are floored down to Deribit contract steps (`BTC`: `0.01`, `ETH`: `0.1`) using `Decimal` arithmetic and formatted with fixed step decimals (never scientific notation).
+
+3. **Session Timing & Intraday Flatten:**
+   - **No entries before 10:00 `America/New_York`.**
+   - **Flatten all positions at or after 15:45 `America/New_York`:** submits `sell` orders for positive positions and `buy` orders strictly to close any negative positions, then re-fetches `/v1/positions`. A session is marked `flattened` **only** when the re-fetched position map is empty; otherwise the bot logs an incomplete flatten and retries on every subsequent tick.
+   - **No overnight positions** and **never naked short**.
+   - At **2027-01-04 21:30 UTC** (race end), the bot flattens all positions and exits cleanly.
+
+## Premium Budgets & Sizing
+
+All budgets anchor to starting account equity captured on the first session tick (persisted in state across restarts):
+
+- **Cumulative gross premium cap:** `20%` of starting equity across the full 5-session race.
+- **Daily gross premium cap:** `5%` of starting equity per session.
+- **Per-trade Deribit target:** `2%` of starting equity per coin (`BTC` + `ETH` $\le 4\%$ per session $\le 5\%$ daily cap, totaling $\le 20\%$ across all 5 sessions so later sessions are never stranded).
+- **US listed sizing:** exactly **2 contracts** per session (`SPY`, falling back to `QQQ`).
 
 ## Known Risk: No Public US Option Quotes
 
-predicted.gg serves no market quotes, and there is no free public OPRA
-quote source wired into this bot. The US contract is therefore bought
-**without knowing its premium in advance**. Mitigations, in order:
+There is no free public real-time NBBO option quote feed for `SPY`/`QQQ` used by this bot. As a result, US option entries cannot pre-filter bid/ask spread locally before order submission. Instead, the bot relies on the `predicted.gg` venue's built-in **10%-of-mid spread guard**: if the venue rejects or refuses a `SPY` contract for a wide spread (or returns a bad order status), the bot logs the refusal, immediately falls through to `QQQ`, and retries on the next 120-second tick without setting `us_done`.
 
-1. The US book is exactly **one contract per session** — the minimum
-   that satisfies the 252-grid rule — while the sized book runs on
-   Deribit where quotes are public and spread-checked.
-2. Only the most liquid underlyings (SPY, then QQQ), near-month,
-   at-the-money, are eligible, which is where spreads are tightest.
-3. The venue itself **refuses** any option order whose quoted spread
-   exceeds 10% of mid (and charges 10% of spread on fills over 5%), so
-   a blind order cannot fill at a pathological spread; a refusal just
-   retries next tick or falls through to QQQ.
-4. The position is flattened the same session by 15:45 New York time.
+## Risk Controls Summary
 
-Residual risk remains: that one contract can still fill at the ask of a
-9%-spread quote and decay intraday. That cost is accepted as the price
-of the NYSE grid; it is not sized up.
+| Control | Parameter / Rule | Behavior |
+| --- | --- | --- |
+| Exposure direction | Long premium only | Never opens naked short positions; `buy` only on entries, `sell` only to close longs (floored to step) |
+| Cumulative gross premium | `20%` of starting equity | `min(20% * base - premium_total, 5% * base - day_premium)` floored at `0` |
+| Daily gross premium | `5%` of starting equity | Prevents single-session over-allocation |
+| Deribit entry budget | `2%` of starting equity | Per coin (`BTC`, `ETH`); keeps 5 sessions $\times$ 4% within the 20% race cap |
+| US listed entry | `2` contracts (`SPY` $\rightarrow$ `QQQ`) | Executed first in isolated error handling to protect the 252-day NYSE grid |
+| Contract DTE window | `5` to `45` calendar days | Avoids 0DTE gamma pin risk and illiquid far-dated contracts |
+| Spread filter | `<= 0.10` or `<= 10%` of mid | Checked locally via Deribit ticker; venue-enforced on US options |
+| Session window | `10:00` – `15:45` `America/New_York` | No pre-open entries; mandatory flatten at/after `15:45` NY with empty-position verification |
+| Race cutoff | `2027-01-04 21:30 UTC` | Flattens all open positions and exits cleanly |
+| Order failure handling | Refused HTTP / bad statuses | `rejected`, `cancelled`, `canceled`, `expired`, `failed` return `False` without booking premium |
+| HTTP transport hardening | `requests` + `urllib` gzip fallback | Forces `Accept-Encoding: gzip` (never `br`), retries `GET` up to 4 times, paginates US options with `limit=100`, >45 DTE early-stop, and daily per-underlying chain cache |
 
-Other risks: momentum sign flips intraday (long premium loses to decay
-in chop), Deribit/Coinbase/Yahoo public endpoints can rate-limit or go
-stale (the bot skips that entry rather than guessing), and five splits
-is a tiny sample — MPPM($\gamma = 10$) will mostly reward not blowing up.
+## Environment Configuration
 
-## Risk Controls
+| Variable | Required | Default | Description |
+| --- | --- | --- | --- |
+| `CT_API_KEY` | Live / `DRY_RUN=1` | — | Bearer API token for `predicted.gg` (not needed for `--dry-run-once`) |
+| `COMMIT8` or `RACE_COMMIT8` | Live / `DRY_RUN=1` | — | Exactly 8 hexadecimal characters embedded in every `client_order_id` |
+| `PREDICTED_API_URL` | No | `https://api.predicted.gg` | Base URL for the venue REST API |
+| `STATE_FILE` | No | `bot-state.json` | Path to the atomically persisted JSON state file |
+| `DRY_RUN` | No | `0` | Set to `1` to run the live loop while logging simulated orders instead of posting to `/v1/orders` |
+| `DRY_EQUITY` | No | `100000` | Simulated starting equity used by `--dry-run-once` |
 
-| Control | Threshold | Action |
-| :--- | :--- | :--- |
-| Total premium budget | > 12% of starting equity spent | No further entries this race |
-| Daily premium budget | > 6% of equity spent today | No further entries today |
-| Per-entry premium | ~2% of equity (Deribit), 1 contract (US) | Size floored to venue step |
-| Spread gate | (ask − bid) > 10% of mid | Refuse locally (Deribit); venue refuses (US) |
-| Naked shorts | Never | Buys open, sells only close owned longs |
-| Daily flatten | 15:45 America/New_York | Sell every open position |
-| Race end | 2027-01-04 21:30 UTC | Flatten and exit |
+## Client Order Tag Format
 
-## Configuration
-
-| Variable | Default | Required | Description |
-| :--- | :--- | :--- | :--- |
-| `PREDICTED_API_URL` | `https://api.predicted.gg` | No | Venue API base URL |
-| `CT_API_KEY` | *(none)* | Live only | Bearer key for the agent; never logged. Not needed for `--dry-run-once` |
-| `COMMIT8` | *(none)* | Live only | First 8 hex chars of the submitted commit; tags orders (`RACE_COMMIT8` alias accepted) |
-| `STATE_FILE` | `bot-state.json` | No | Persisted order counter, premium spent, daily flags |
-| `DRY_RUN` | `0` | No | `1` logs orders without sending them |
-| `DRY_EQUITY` | `100000` | No | Equity assumed by `--dry-run-once` |
-
-## Order-Tag Format
-
-Every race order carries a crash-safe `client_order_id`:
+Every order allocates a monotonically increasing `client_order_id` in the format:
 
 ```text
-mf1.<commit8>.<n>
+mf1.<commit8>.<counter>
 ```
 
-`<n>` is a monotonically increasing counter persisted to `STATE_FILE`
-**before** each order request, so a restart never reuses a tag. The
-resting `mf1:` bind order in `PREDICTED.json` is excluded from the
-tagged-order ratio by the venue.
+The counter is incremented and **atomically persisted to `STATE_FILE` before any order request is transmitted**, ensuring unique idempotency tags even if a process crashes mid-request.
 
 ## Usage
 
-Preview public quotes and today's plan (no API key required):
+### 1. Public Dry-Run Inspection (No API Key, No Orders)
 
 ```bash
-python3 bot.py --dry-run-once
+DRY_EQUITY=100000 python bot.py --dry-run-once
 ```
 
-Run the live paper-trading bot:
+Fetches live public Deribit, Coinbase, and Yahoo Finance data and prints budgets, Deribit USDC option count, BTC/ETH picks with bid/ask/spread/estimated premium, SPY/QQQ momentum direction, and flatten rules.
+
+### 2. Simulated Loop (`DRY_RUN=1`)
 
 ```bash
-export CT_API_KEY=<agent key>
-export COMMIT8="$(git rev-parse --short=8 HEAD)"
-python3 bot.py
+export CT_API_KEY="your-api-key"
+export COMMIT8="a1b2c3d4"
+export DRY_RUN=1
+python bot.py
 ```
 
-Run the make.fun sandbox entrypoint (copies `PREDICTED.json` to
-`/output/PREDICTED.json` with mode 0644):
+### 3. Live Paper-Trading Loop
 
 ```bash
-python3 main.py
+export CT_API_KEY="your-api-key"
+export COMMIT8="a1b2c3d4"
+export STATE_FILE="bot-state.json"
+python bot.py
 ```
+
+Polls every `120` seconds, catches transient tick errors without crashing, and exits cleanly after flattening at `2027-01-04 21:30 UTC`.
+
+### 4. Sandbox Artifact Entrypoint (`main.py`)
+
+```bash
+python main.py
+```
+
+Copies `PREDICTED.json` (searched next to `main.py` first, then the current working directory) byte-for-byte to `/output/PREDICTED.json` atomically with mode `0644`, exiting non-zero if `PREDICTED.json` is missing.
