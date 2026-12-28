@@ -1,8 +1,8 @@
 # Meridian Options Alpha
 
-[![Race: predicted-options-all-week-01](https://make.fun/badges/race/predicted-options-all-week-01.svg)](https://make.fun/races/predicted-options-all-week-01)
-[![Rank: zymphotography/meridian-options-alpha](https://make.fun/badges/rank/predicted-options-all-week-01/zymphotography/meridian-options-alpha.svg)](https://make.fun/races/predicted-options-all-week-01)
-[![Reward: zymphotography/meridian-options-alpha](https://make.fun/badges/reward/predicted-options-all-week-01/zymphotography/meridian-options-alpha.svg)](https://make.fun/races/predicted-options-all-week-01)
+[![make.fun · predicted-options-all-week-01](https://make.fun/badge/predicted-options-all-week-01.svg)](https://make.fun/bounty/predicted-options-all-week-01?utm_source=github&utm_medium=readme&utm_campaign=predicted-options-all-week-01)
+[![rank](https://make.fun/badge/predicted-options-all-week-01/zymphotography/meridian-options-alpha/rank.svg)](https://make.fun/bounty/predicted-options-all-week-01/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=predicted-options-all-week-01)
+[![reward](https://make.fun/badge/predicted-options-all-week-01/zymphotography/meridian-options-alpha/reward.svg)](https://make.fun/bounty/predicted-options-all-week-01?utm_source=github&utm_medium=readme&utm_campaign=predicted-options-all-week-01)](https://make.fun/races/predicted-options-all-week-01)
 
 ![Meridian Options Alpha](cover.png)
 
